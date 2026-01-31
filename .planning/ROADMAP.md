@@ -38,7 +38,9 @@ This roadmap delivers a safe, precise PID temperature controller for espresso ma
 3. Triac pulse fires at precise microsecond delay after zero-cross via hardware timer
 4. Serial debug shows consistent phase timing without jitter
 
-**Plans**: TBD
+**Plans:** 2 plans
+- [ ] 01-01-PLAN.md — Set up gptimer infrastructure and convert to atomic variables
+- [ ] 01-02-PLAN.md — Replace blocking ISR with hardware timer, verify timing
 
 ---
 
@@ -193,7 +195,7 @@ This roadmap delivers a safe, precise PID temperature controller for espresso ma
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Hardware Timer Phase-Cut | 0/TBD | Not started | - |
+| 1. Hardware Timer Phase-Cut | 0/2 | Planned | - |
 | 2. Temperature Accuracy | 0/TBD | Not started | - |
 | 3. Safety Implementation | 0/TBD | Not started | - |
 | 4. Power Control | 0/TBD | Not started | - |
