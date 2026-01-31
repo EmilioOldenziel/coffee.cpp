@@ -38,9 +38,9 @@ constexpr int GRAPH_Y = 86;
 hw_timer_t* phase_delay_timer = NULL;
 
 // Global variables
-volatile uint32_t zeroCrossCount = 0;
-volatile uint32_t lastZeroCrossCount = 0;
-volatile int phaseDelayUs = MAX_PHASE_DELAY_US;
+std::atomic<uint32_t> zeroCrossCount{0};
+uint32_t lastZeroCrossCount = 0;  // Only accessed from loop(), no atomic needed
+std::atomic<uint32_t> phaseDelayUs{MAX_PHASE_DELAY_US};
 
 float setTemperature = DEFAULT_SET_TEMP;
 float currentTemperature = 0.0;
@@ -68,10 +68,11 @@ void IRAM_ATTR timer_callback() {
 
 // Zero-crossing ISR with phase-cut control
 void IRAM_ATTR zeroCrossISR() {
-    zeroCrossCount++;
+    zeroCrossCount.fetch_add(1, std::memory_order_relaxed);
 
-    if (phaseDelayUs < MAX_PHASE_DELAY_US) {
-        delayMicroseconds(phaseDelayUs);
+    uint32_t delay = phaseDelayUs.load(std::memory_order_relaxed);
+    if (delay < MAX_PHASE_DELAY_US) {
+        delayMicroseconds(delay);
         digitalWrite(PIN_TRIAC, HIGH);
         delayMicroseconds(TRIAC_PULSE_US);
         digitalWrite(PIN_TRIAC, LOW);
@@ -147,11 +148,11 @@ void setPowerLevel(float power) {
     // 0% power = maximum delay (near full cycle, triac barely on)
     // 100% power = minimum delay (triac on almost immediately after zero cross)
     if (power <= 0) {
-        phaseDelayUs = MAX_PHASE_DELAY_US + 1;  // Effectively off
+        phaseDelayUs.store(MAX_PHASE_DELAY_US + 1, std::memory_order_relaxed);  // Effectively off
     } else {
         // Linear mapping (can be adjusted to linearize power if needed)
-        phaseDelayUs = map((int)(power * 10), 0, 1000,
-                          MAX_PHASE_DELAY_US, MIN_PHASE_DELAY_US);
+        phaseDelayUs.store(map((int)(power * 10), 0, 1000,
+                          MAX_PHASE_DELAY_US, MIN_PHASE_DELAY_US), std::memory_order_relaxed);
     }
 }
 
@@ -285,8 +286,9 @@ void loop() {
 
     // Update stats every second
     if (now - lastStatsTime >= 1000) {
-        phasesPerSecond = zeroCrossCount - lastZeroCrossCount;
-        lastZeroCrossCount = zeroCrossCount;
+        uint32_t currentCount = zeroCrossCount.load(std::memory_order_relaxed);
+        phasesPerSecond = currentCount - lastZeroCrossCount;
+        lastZeroCrossCount = currentCount;
         lastStatsTime = now;
     }
 
