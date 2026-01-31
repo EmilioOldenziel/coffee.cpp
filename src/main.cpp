@@ -61,9 +61,15 @@ uint32_t phasesPerSecond = 0;
 unsigned long lastStatsTime = 0;
 
 // Timer callback fires after phase delay to trigger triac
+// CRITICAL: Must be IRAM_ATTR - runs in ISR context
 void IRAM_ATTR timer_callback() {
-    // Stub for now - will add triac pulse in next plan
-    // Just verify timer fires by doing nothing
+    // Fire triac pulse
+    digitalWrite(PIN_TRIAC, HIGH);
+    delayMicroseconds(TRIAC_PULSE_US);  // 100us pulse is acceptable
+    digitalWrite(PIN_TRIAC, LOW);
+
+    // Disable alarm to prevent auto-repeat (one-shot behavior)
+    timerAlarmDisable(phase_delay_timer);
 }
 
 // Zero-crossing ISR with phase-cut control
