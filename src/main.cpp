@@ -2,9 +2,9 @@
 #include <atomic>
 
 // Pin definitions
-constexpr int PIN_ZERO_CROSS = 7;   // Zero-crossing detector input
+constexpr int PIN_ZERO_CROSS = 8;   // Zero-crossing detector input
 constexpr int PIN_TRIAC = 5;        // Triac/optocoupler output
-constexpr int PIN_THERMISTOR = 4;   // Thermistor ADC input
+constexpr int PIN_THERMISTOR = 6;   // Thermistor ADC input
 
 // Timing constants (50Hz mains = 10ms half cycle = 10000us)
 constexpr int HALF_CYCLE_US = 10000;
