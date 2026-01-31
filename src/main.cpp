@@ -72,17 +72,26 @@ void IRAM_ATTR timer_callback() {
     timerAlarmDisable(phase_delay_timer);
 }
 
-// Zero-crossing ISR with phase-cut control
+// Zero-crossing ISR - must complete quickly, no blocking!
 void IRAM_ATTR zeroCrossISR() {
+    // Increment counter (atomic)
     zeroCrossCount.fetch_add(1, std::memory_order_relaxed);
 
+    // Read current phase delay (atomic)
     uint32_t delay = phaseDelayUs.load(std::memory_order_relaxed);
+
+    // Only fire if power > 0 (delay < max)
     if (delay < MAX_PHASE_DELAY_US) {
-        delayMicroseconds(delay);
-        digitalWrite(PIN_TRIAC, HIGH);
-        delayMicroseconds(TRIAC_PULSE_US);
-        digitalWrite(PIN_TRIAC, LOW);
+        // Reset counter to 0 for accurate timing
+        timerWrite(phase_delay_timer, 0);
+
+        // Set alarm to fire after delay microseconds
+        timerAlarmWrite(phase_delay_timer, delay, false);  // false = no auto-reload
+
+        // Enable alarm - callback will fire after delay
+        timerAlarmEnable(phase_delay_timer);
     }
+    // ISR exits immediately (~5-10us) - no blocking!
 }
 
 float readTemperature() {
