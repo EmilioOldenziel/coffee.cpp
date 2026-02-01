@@ -32,9 +32,11 @@ constexpr float NTC_TABLE[] = {
 constexpr int NTC_TABLE_SIZE = sizeof(NTC_TABLE) / sizeof(NTC_TABLE[0]) / 2;
 
 // PID constants (tune these for your boiler)
-constexpr float KP = 15.0;
-constexpr float KI = 0.5;
-constexpr float KD = 50.0;
+// High KD compensates for thermal lag - starts heating when temp is falling
+// even if still above setpoint, and cuts power early when rising
+constexpr float KP = 12.0;
+constexpr float KI = 0.4;
+constexpr float KD = 80.0;
 
 // Temperature settings
 constexpr float DEFAULT_SET_TEMP = 93.0;  // Espresso brewing temp
@@ -62,6 +64,10 @@ volatile uint32_t lastCrossingTime = 0;
 float setTemperature = DEFAULT_SET_TEMP;
 float currentTemperature = 0.0;
 float powerLevel = 0.0;  // 0.0 to 100.0%
+
+// Temperature averaging (1 second window)
+float tempSampleSum = 0.0;
+int tempSampleCount = 0;
 
 // PID state
 float integral = 0.0;
@@ -391,10 +397,25 @@ void loop() {
         lastStatsTime = now;
     }
 
-    // Read temperature and run PID at 10Hz
-    static unsigned long lastPidUpdate = 0;
-    if (now - lastPidUpdate >= 100) {
-        currentTemperature = readTemperature();
+    // Sample temperature at 10Hz for averaging
+    static unsigned long lastTempSample = 0;
+    if (now - lastTempSample >= 100) {
+        float sample = readTemperature();
+        if (sample > MIN_TEMP && sample < MAX_TEMP) {
+            tempSampleSum += sample;
+            tempSampleCount++;
+        }
+        lastTempSample = now;
+    }
+
+    // Update averaged temperature and run PID every 1 second
+    static unsigned long lastTempUpdate = 0;
+    if (now - lastTempUpdate >= 1000) {
+        if (tempSampleCount > 0) {
+            currentTemperature = tempSampleSum / tempSampleCount;
+            tempSampleSum = 0.0;
+            tempSampleCount = 0;
+        }
 
         // Safety check
         if (currentTemperature > MAX_TEMP || currentTemperature < MIN_TEMP) {
@@ -405,7 +426,7 @@ void loop() {
             setPowerLevel(pid_output);
         }
 
-        lastPidUpdate = now;
+        lastTempUpdate = now;
     }
 
     // Update history at 2Hz
