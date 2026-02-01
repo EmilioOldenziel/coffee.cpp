@@ -12,11 +12,24 @@ constexpr int MIN_PHASE_DELAY_US = 500;   // Minimum delay after zero cross
 constexpr int MAX_PHASE_DELAY_US = 9500;  // Maximum delay (near full off)
 constexpr int TRIAC_PULSE_US = 100;       // Pulse width to trigger triac
 
-// Thermistor constants (adjust for your specific thermistor)
-constexpr float THERMISTOR_NOMINAL = 100000.0;  // 100K NTC
-constexpr float TEMP_NOMINAL = 25.0;
-constexpr float B_COEFFICIENT = 3950.0;
-constexpr float SERIES_RESISTOR = 100000.0;     // Series resistor value
+// Thermistor constants
+constexpr float V_REF = 3.3;              // Reference voltage
+constexpr float R_SERIES = 10000.0;       // Series resistor in ohms (10K)
+
+// NTC 3090 Lookup table: pairs of [temperature_C, resistance_ohms]
+// Resistance values are DESCENDING (higher resistance = colder)
+constexpr float NTC_TABLE[] = {
+    0.0,354600.0, 5.0,270800.0, 10.0,208800.0, 15.0,162100.0, 20.0,126900.0,
+    25.0,100000.0, 30.0,79330.0, 35.0,63320.0, 40.0,50900.0, 45.0,41130.0,
+    50.0,33450.0, 55.0,27340.0, 60.0,22480.0, 65.0,18570.0, 70.0,15430.0,
+    75.0,12880.0, 80.0,10800.0, 85.0,9094.0, 90.0,7690.0, 95.0,6530.0,
+    100.0,5569.0, 105.0,4767.0, 110.0,4097.0, 115.0,3533.0, 120.0,3058.0,
+    125.0,2655.0, 130.0,2313.0, 135.0,2020.0, 140.0,1770.0, 145.0,1556.0,
+    150.0,1371.0, 155.0,1212.0, 160.0,1074.0, 165.0,954.4, 170.0,850.1,
+    175.0,759.0, 180.0,679.3, 185.0,609.2, 190.0,547.6, 195.0,493.2,
+    200.0,445.2
+};
+constexpr int NTC_TABLE_SIZE = sizeof(NTC_TABLE) / sizeof(NTC_TABLE[0]) / 2;
 
 // PID constants (tune these for your boiler)
 constexpr float KP = 15.0;
@@ -25,8 +38,8 @@ constexpr float KD = 50.0;
 
 // Temperature settings
 constexpr float DEFAULT_SET_TEMP = 93.0;  // Espresso brewing temp
-constexpr float MIN_TEMP = 20.0;
-constexpr float MAX_TEMP = 120.0;
+constexpr float MIN_TEMP = -10.0;         // Allow cold startup
+constexpr float MAX_TEMP = 150.0;
 
 // Display constants
 constexpr int GRAPH_WIDTH = 100;
@@ -42,6 +55,10 @@ std::atomic<uint32_t> zeroCrossCount{0};
 uint32_t lastZeroCrossCount = 0;  // Only accessed from loop(), no atomic needed
 std::atomic<uint32_t> phaseDelayUs{MAX_PHASE_DELAY_US};
 
+// Zero-cross debounce: ignore crossings less than 8ms apart (50Hz = 10ms between crossings)
+constexpr uint32_t MIN_CROSSING_INTERVAL_US = 8000;
+volatile uint32_t lastCrossingTime = 0;
+
 float setTemperature = DEFAULT_SET_TEMP;
 float currentTemperature = 0.0;
 float powerLevel = 0.0;  // 0.0 to 100.0%
@@ -53,6 +70,7 @@ unsigned long lastPidTime = 0;
 
 // Display history
 float tempHistory[GRAPH_WIDTH];
+float powerHistory[GRAPH_WIDTH];
 int historyIndex = 0;
 bool historyFilled = false;
 
@@ -74,6 +92,14 @@ void IRAM_ATTR timer_callback() {
 
 // Zero-crossing ISR - must complete quickly, no blocking!
 void IRAM_ATTR zeroCrossISR() {
+    // Debounce: ignore crossings that happen too soon after the last one
+    uint32_t now = micros();
+    uint32_t elapsed = now - lastCrossingTime;
+    if (elapsed < MIN_CROSSING_INTERVAL_US) {
+        return;  // Noise, ignore this edge
+    }
+    lastCrossingTime = now;
+
     // Increment counter (atomic)
     zeroCrossCount.fetch_add(1, std::memory_order_relaxed);
 
@@ -94,9 +120,45 @@ void IRAM_ATTR zeroCrossISR() {
     // ISR exits immediately (~5-10us) - no blocking!
 }
 
+// Lookup temperature from resistance using NTC table with linear interpolation
+float lookupTemperature(float resistance) {
+    // Handle out of range (too cold - resistance higher than table start)
+    if (resistance >= NTC_TABLE[1]) {
+        return NTC_TABLE[0];  // Return minimum temp (0°C)
+    }
+    // Handle out of range (too hot - resistance lower than table end)
+    if (resistance <= NTC_TABLE[(NTC_TABLE_SIZE - 1) * 2 + 1]) {
+        return NTC_TABLE[(NTC_TABLE_SIZE - 1) * 2];  // Return maximum temp
+    }
+
+    // Binary search for resistance bracket (resistance values are descending)
+    int low = 0;
+    int high = NTC_TABLE_SIZE - 1;
+
+    while (low < high - 1) {
+        int mid = (low + high) / 2;
+        float midRes = NTC_TABLE[mid * 2 + 1];
+
+        if (resistance > midRes) {
+            high = mid;  // Resistance is higher, temp is lower
+        } else {
+            low = mid;   // Resistance is lower, temp is higher
+        }
+    }
+
+    // Linear interpolation between the two closest points
+    float r1 = NTC_TABLE[low * 2 + 1];   // Higher resistance (lower temp)
+    float t1 = NTC_TABLE[low * 2];
+    float r2 = NTC_TABLE[high * 2 + 1];  // Lower resistance (higher temp)
+    float t2 = NTC_TABLE[high * 2];
+
+    // Interpolate: as resistance decreases from r1 to r2, temp increases from t1 to t2
+    return t1 + (t2 - t1) * (r1 - resistance) / (r1 - r2);
+}
+
 float readTemperature() {
     // Read ADC multiple times and average for stability
-    const int samples = 10;
+    const int samples = 32;
     float sum = 0;
 
     for (int i = 0; i < samples; i++) {
@@ -106,21 +168,27 @@ float readTemperature() {
 
     float adcValue = sum / samples;
 
-    // Convert ADC to resistance
-    // Assuming voltage divider: Vcc -> Thermistor -> ADC -> Series Resistor -> GND
-    // Or adjust formula based on your circuit
-    float voltage = adcValue * (3.3 / 4095.0);
-    float resistance = SERIES_RESISTOR * voltage / (3.3 - voltage);
+    // Convert ADC to voltage (12-bit ADC, 3.3V reference)
+    float voltage = adcValue * (V_REF / 4095.0);
 
-    // Steinhart-Hart equation (simplified B-parameter equation)
-    float steinhart = resistance / THERMISTOR_NOMINAL;
-    steinhart = log(steinhart);
-    steinhart /= B_COEFFICIENT;
-    steinhart += 1.0 / (TEMP_NOMINAL + 273.15);
-    steinhart = 1.0 / steinhart;
-    steinhart -= 273.15;  // Convert to Celsius
+    // Calculate thermistor resistance from voltage divider
+    // Circuit: Vcc -> R_SERIES -> ADC_PIN -> THERMISTOR -> GND
+    // Formula: R_therm = R_series * V_adc / (Vcc - V_adc)
+    //
+    // If your circuit is: Vcc -> THERMISTOR -> ADC_PIN -> R_SERIES -> GND
+    // Use instead: R_therm = R_series * (Vcc - V_adc) / V_adc
 
-    return steinhart;
+    float resistance;
+    if (voltage < 0.01) {
+        // Prevent division by zero - thermistor likely disconnected
+        return -999.0;
+    }
+
+    // Thermistor on LOW side: Vcc -> R_SERIES -> ADC -> THERMISTOR -> GND
+    resistance = R_SERIES * voltage / (V_REF - voltage);
+
+    // Lookup temperature from resistance
+    return lookupTemperature(resistance);
 }
 
 float computePID(float setpoint, float measured) {
@@ -173,6 +241,7 @@ void setPowerLevel(float power) {
 
 void updateHistory() {
     tempHistory[historyIndex] = currentTemperature;
+    powerHistory[historyIndex] = powerLevel;
     historyIndex = (historyIndex + 1) % GRAPH_WIDTH;
     if (historyIndex == 0) historyFilled = true;
 }
@@ -245,6 +314,20 @@ void drawDisplay() {
 
         M5.Lcd.drawLine(GRAPH_X + i - 1, y1, GRAPH_X + i, y2, GREEN);
     }
+
+    // Draw power history (0-100% scaled to graph height)
+    for (int i = 1; i < count; i++) {
+        int idx1 = historyFilled ? (historyIndex + i - 1) % GRAPH_WIDTH : i - 1;
+        int idx2 = historyFilled ? (historyIndex + i) % GRAPH_WIDTH : i;
+
+        int y1 = GRAPH_Y + GRAPH_HEIGHT - (int)(powerHistory[idx1] / 100.0 * GRAPH_HEIGHT);
+        int y2 = GRAPH_Y + GRAPH_HEIGHT - (int)(powerHistory[idx2] / 100.0 * GRAPH_HEIGHT);
+
+        y1 = constrain(y1, GRAPH_Y, GRAPH_Y + GRAPH_HEIGHT - 1);
+        y2 = constrain(y2, GRAPH_Y, GRAPH_Y + GRAPH_HEIGHT - 1);
+
+        M5.Lcd.drawLine(GRAPH_X + i - 1, y1, GRAPH_X + i, y2, MAGENTA);
+    }
 }
 
 void setup() {
@@ -271,6 +354,7 @@ void setup() {
     // Initialize history
     for (int i = 0; i < GRAPH_WIDTH; i++) {
         tempHistory[i] = DEFAULT_SET_TEMP;
+        powerHistory[i] = 0.0;
     }
 
     // Configure hardware timer for phase delay
